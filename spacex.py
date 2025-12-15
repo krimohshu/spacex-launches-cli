@@ -1,284 +1,254 @@
 #!/usr/bin/env python3
+"""SpaceX Launches CLI
+
+A small CLI that fetches SpaceX launches, caches them, filters for 2022,
+and prints reports: report, payloads, launchpads.
+
+Usage examples:
+  python spacex.py --action report
+  python spacex.py --action payloads -v
+  python spacex.py --action launchpads --refresh --cache .cache/launches.json
 """
-SpaceX Launches CLI Tool
-Fetches and analyzes SpaceX launch data from the public API.
-"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from collections import Counter
+from datetime import datetime
+from typing import Any, Dict, Iterable, List, Optional
 
 import requests
-import argparse
-from datetime import datetime
-from typing import List, Dict, Optional
-import json
-import time
-import sys
+
+API_URL = "https://api.spacexdata.com/v4/launches"
+DEFAULT_CACHE = "launches.json"
+HTTP_TIMEOUT = 15  # seconds
+RETRY_ON_TIMEOUT = 1  # retry once on timeout
 
 
-class SpaceXAPI:
-    """Wrapper for SpaceX API interactions with improved error handling."""
-    
-    BASE_URL = "https://api.spacexdata.com/v4"
-    MAX_RETRIES = 3
-    RETRY_DELAY = 1  # seconds
-    
-    @staticmethod
-    def _make_request(url: str, params: Optional[Dict] = None, retries: int = MAX_RETRIES) -> Optional[Dict | List[Dict]]:
-        """
-        Make an API request with retry logic and better error handling.
-        
-        Args:
-            url: API endpoint URL
-            params: Query parameters
-            retries: Number of retry attempts remaining
-            
-        Returns:
-            JSON response data or None on failure
-        """
-        for attempt in range(retries):
-            try:
-                response = requests.get(url, params=params, timeout=10)
-                
-                # Check for rate limiting (429)
-                if response.status_code == 429:
-                    retry_after = int(response.headers.get('Retry-After', 60))
-                    print(f"⚠️  Rate limited. Waiting {retry_after} seconds...")
-                    time.sleep(retry_after)
-                    continue
-                
-                # Check for server errors (5xx) - these are retryable
-                if 500 <= response.status_code < 600:
-                    if attempt < retries - 1:
-                        wait_time = SpaceXAPI.RETRY_DELAY * (2 ** attempt)  # Exponential backoff
-                        print(f"⚠️  Server error ({response.status_code}). Retrying in {wait_time}s... (Attempt {attempt + 1}/{retries})")
-                        time.sleep(wait_time)
-                        continue
-                    else:
-                        print(f"❌ Server error ({response.status_code}): SpaceX API is experiencing issues.")
-                        return None
-                
-                # Check for client errors (4xx) - these are NOT retryable
-                if 400 <= response.status_code < 500:
-                    print(f"❌ Client error ({response.status_code}): {response.text}")
-                    return None
-                
-                # Success!
-                response.raise_for_status()
-                return response.json()
-                
-            except requests.Timeout:
-                if attempt < retries - 1:
-                    print(f"⚠️  Request timeout. Retrying... (Attempt {attempt + 1}/{retries})")
-                    time.sleep(SpaceXAPI.RETRY_DELAY)
-                    continue
-                else:
-                    print("❌ Request timeout: The API is not responding. Please try again later.")
-                    return None
-                    
-            except requests.ConnectionError:
-                if attempt < retries - 1:
-                    print(f"⚠️  Connection error. Retrying... (Attempt {attempt + 1}/{retries})")
-                    time.sleep(SpaceXAPI.RETRY_DELAY)
-                    continue
-                else:
-                    print("❌ Connection error: Unable to reach SpaceX API. Check your internet connection.")
-                    return None
-                    
-            except requests.RequestException as e:
-                print(f"❌ Unexpected error: {e}")
-                return None
-        
-        return None
-    
-    @staticmethod
-    def get_launches(limit: Optional[int] = None) -> List[Dict]:
-        """Fetch SpaceX launches from the API."""
-        url = f"{SpaceXAPI.BASE_URL}/launches"
-        params = {}
-        if limit:
-            params['limit'] = limit
-        
-        result = SpaceXAPI._make_request(url, params)
-        return result if result is not None else []
-    
-    @staticmethod
-    def get_latest_launch() -> Optional[Dict]:
-        """Fetch the latest SpaceX launch."""
-        url = f"{SpaceXAPI.BASE_URL}/launches/latest"
-        return SpaceXAPI._make_request(url)
-    
-    @staticmethod
-    def get_upcoming_launches() -> List[Dict]:
-        """Fetch upcoming SpaceX launches."""
-        url = f"{SpaceXAPI.BASE_URL}/launches/upcoming"
-        result = SpaceXAPI._make_request(url)
-        return result if result is not None else []
+def setup_logging(verbose: bool) -> None:
+    """Configure the logging level.
+
+    If verbose is True, set DEBUG; otherwise INFO.
+    """
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
 
 
-class LaunchAnalyzer:
-    """Analyze and display SpaceX launch data."""
-    
-    @staticmethod
-    def format_launch(launch: Dict) -> str:
-        """Format a single launch for display."""
-        name = launch.get('name', 'Unknown')
-        date_utc = launch.get('date_utc', '')
-        success = launch.get('success')
-        details = launch.get('details', 'No details available')
-        
-        # Format date
-        if date_utc:
-            try:
-                dt = datetime.fromisoformat(date_utc.replace('Z', '+00:00'))
-                formatted_date = dt.strftime('%Y-%m-%d %H:%M:%S UTC')
-            except:
-                formatted_date = date_utc
-        else:
-            formatted_date = 'Unknown'
-        
-        # Format success status
-        if success is True:
-            status = "✓ Success"
-        elif success is False:
-            status = "✗ Failure"
-        else:
-            status = "? Unknown"
-        
-        output = f"""
-{'='*70}
-Mission: {name}
-Date: {formatted_date}
-Status: {status}
-Details: {details}
-{'='*70}
-"""
-        return output
-    
-    @staticmethod
-    def display_launches(launches: List[Dict]):
-        """Display multiple launches."""
-        if not launches:
-            print("No launches found.")
-            return
-        
-        print(f"\nFound {len(launches)} launches:\n")
-        for launch in launches:
-            print(LaunchAnalyzer.format_launch(launch))
-    
-    @staticmethod
-    def get_success_rate(launches: List[Dict]) -> Dict[str, float]:
-        """Calculate success rate from launches."""
-        total = 0
-        successful = 0
-        failed = 0
-        unknown = 0
-        
-        for launch in launches:
-            success = launch.get('success')
-            if success is True:
-                successful += 1
-                total += 1
-            elif success is False:
-                failed += 1
-                total += 1
+def fetch_from_api(timeout: int = HTTP_TIMEOUT) -> List[Dict[str, Any]]:
+    """Fetch launches from the SpaceX API with one retry on timeout.
+
+    Raises SystemExit with non-zero code on unrecoverable errors.
+    Returns a list of launch dictionaries on success.
+    """
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            logging.debug("Requesting SpaceX launches (attempt %s)", attempts)
+            resp = requests.get(API_URL, timeout=timeout)
+        except requests.Timeout:
+            logging.warning("Request timed out (attempt %s/%s)", attempts, RETRY_ON_TIMEOUT + 1)
+            if attempts <= RETRY_ON_TIMEOUT:
+                # retry
+                continue
             else:
-                unknown += 1
-        
-        success_rate = (successful / total * 100) if total > 0 else 0
-        
-        return {
-            'total': total + unknown,
-            'successful': successful,
-            'failed': failed,
-            'unknown': unknown,
-            'success_rate': success_rate
-        }
-    
-    @staticmethod
-    def display_statistics(launches: List[Dict]):
-        """Display launch statistics."""
-        stats = LaunchAnalyzer.get_success_rate(launches)
-        
-        print("\n" + "="*70)
-        print("SPACEX LAUNCH STATISTICS")
-        print("="*70)
-        print(f"Total Launches: {stats['total']}")
-        print(f"Successful: {stats['successful']}")
-        print(f"Failed: {stats['failed']}")
-        print(f"Unknown Status: {stats['unknown']}")
-        print(f"Success Rate: {stats['success_rate']:.2f}%")
-        print("="*70 + "\n")
+                logging.error("Request timed out after %s attempts", attempts)
+                raise SystemExit(2)
+        except requests.RequestException as e:
+            logging.error("Request error: %s", e)
+            raise SystemExit(2)
+
+        logging.debug("Received HTTP %s", resp.status_code)
+        if resp.status_code != 200:
+            logging.error("API returned non-200 status: %s\nResponse body: %s", resp.status_code, resp.text)
+            raise SystemExit(2)
+
+        try:
+            data = resp.json()
+        except ValueError as e:
+            logging.error("Failed to decode JSON: %s", e)
+            raise SystemExit(2)
+
+        if not isinstance(data, list):
+            logging.error("Unexpected JSON shape: expected a list of launches")
+            raise SystemExit(2)
+
+        return data
 
 
-def main():
-    """Main CLI entry point."""
-    parser = argparse.ArgumentParser(
-        description='SpaceX Launches CLI - Fetch and analyze SpaceX launch data'
-    )
-    
-    parser.add_argument(
-        '-l', '--latest',
-        action='store_true',
-        help='Show the latest launch'
-    )
-    
-    parser.add_argument(
-        '-u', '--upcoming',
-        action='store_true',
-        help='Show upcoming launches'
-    )
-    
-    parser.add_argument(
-        '-a', '--all',
-        action='store_true',
-        help='Show all launches'
-    )
-    
-    parser.add_argument(
-        '-s', '--stats',
-        action='store_true',
-        help='Show launch statistics'
-    )
-    
-    parser.add_argument(
-        '-n', '--number',
-        type=int,
-        metavar='N',
-        help='Limit number of results to N'
-    )
-    
-    args = parser.parse_args()
-    
-    # Default to latest if no arguments provided
-    if not any([args.latest, args.upcoming, args.all, args.stats]):
-        args.latest = True
-    
-    api = SpaceXAPI()
-    analyzer = LaunchAnalyzer()
-    
-    if args.latest:
-        print("\nFetching latest launch...")
-        launch = api.get_latest_launch()
-        if launch:
-            print(analyzer.format_launch(launch))
-    
-    elif args.upcoming:
-        print("\nFetching upcoming launches...")
-        launches = api.get_upcoming_launches()
-        if args.number:
-            launches = launches[:args.number]
-        analyzer.display_launches(launches)
-    
-    elif args.all:
-        print("\nFetching all launches...")
-        launches = api.get_launches(limit=args.number)
-        if args.stats:
-            analyzer.display_statistics(launches)
+def load_cache(path: str) -> Optional[List[Dict[str, Any]]]:
+    """Load cached JSON from `path`.
+
+    Returns None if the cache doesn't exist or can't be parsed.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            logging.debug("Loading cache from %s", path)
+            return json.load(f)
+    except FileNotFoundError:
+        logging.debug("Cache file not found: %s", path)
+        return None
+    except (OSError, ValueError) as e:
+        logging.warning("Failed to read/parse cache %s: %s", path, e)
+        return None
+
+
+def save_cache(path: str, data: Iterable[Dict[str, Any]]) -> None:
+    """Save raw JSON to `path` atomically (write tmp + replace).
+
+    Non-fatal: if writing fails, we log a warning but continue.
+    """
+    try:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(list(data), f)
+        os.replace(tmp, path)
+        logging.debug("Saved cache to %s", path)
+    except OSError as e:
+        logging.warning("Failed to save cache %s: %s", path, e)
+
+
+def get_launches(cache: str, refresh: bool) -> List[Dict[str, Any]]:
+    """Get launches from cache or API depending on `refresh`.
+
+    Returns the raw list of launch dicts.
+    """
+    if not refresh:
+        cached = load_cache(cache)
+        if cached is not None:
+            logging.info("Using cached launches from %s", cache)
+            return cached
+
+    logging.info("Fetching launches from API...")
+    data = fetch_from_api()
+    save_cache(cache, data)
+    return data
+
+
+def parse_date_utc(s: Optional[str]) -> Optional[datetime]:
+    """Parse a SpaceX `date_utc` string into a datetime, or return None.
+
+    The API uses ISO 8601 dates often ending with 'Z' (UTC). We normalize
+    the 'Z' to '+00:00' for fromisoformat to handle timezones.
+    """
+    if not s or not isinstance(s, str):
+        return None
+    try:
+        s2 = s.replace("Z", "+00:00")
+        return datetime.fromisoformat(s2)
+    except Exception:
+        try:
+            # Fallback: try parsing without fractional seconds
+            return datetime.fromisoformat(s.split(".")[0])
+        except Exception:
+            logging.debug("Failed to parse date: %s", s)
+            return None
+
+
+def filter_year(launches: Iterable[Dict[str, Any]], year: int = 2022) -> List[Dict[str, Any]]:
+    """Return only launches whose date_utc falls within `year`.
+
+    Skips entries with missing or invalid dates.
+    """
+    out: List[Dict[str, Any]] = []
+    for l in launches:
+        date_s = l.get("date_utc")
+        dt = parse_date_utc(date_s)
+        if dt is None:
+            continue
+        if dt.year == year:
+            out.append(l)
+    logging.info("Filtered launches for year %s: %s results", year, len(out))
+    return out
+
+
+def action_report(launches: List[Dict[str, Any]]) -> None:
+    """Print report: total, successful, failed, success ratio.
+
+    Success ratio denominator excludes launches where success is None.
+    """
+    # New semantics per user: show Total = all filtered launches (includes None),
+    # counts for Successful (True), Failed (False), Unknown (None), and
+    # Success ratio computed over Successful + Failed only.
+    total_all = len(launches)
+    successful = 0
+    failed = 0
+    unknown = 0
+    for l in launches:
+        s = l.get("success")
+        if s is True:
+            successful += 1
+        elif s is False:
+            failed += 1
         else:
-            analyzer.display_launches(launches)
-    
-    elif args.stats:
-        print("\nFetching launches for statistics...")
-        launches = api.get_launches()
-        analyzer.display_statistics(launches)
+            unknown += 1
+
+    denom = successful + failed  # exclude None
+    if denom > 0:
+        ratio = int(round(successful / denom * 100))
+    else:
+        ratio = 0
+
+    print(f"Total: {total_all} | Successful: {successful} | Failed: {failed} | Unknown: {unknown} | Success ratio: {ratio}%")
+
+
+def action_payloads(launches: List[Dict[str, Any]]) -> None:
+    """Print average payload count per launch (missing treated as 0)."""
+    counts: List[int] = []
+    for l in launches:
+        p = l.get("payloads")
+        if isinstance(p, list):
+            counts.append(len(p))
+        else:
+            counts.append(0)
+
+    avg = (sum(counts) / len(counts)) if counts else 0.0
+    print(f"Average payloads per launch:{avg:.2f}")
+
+
+def action_launchpads(launches: List[Dict[str, Any]]) -> None:
+    """Count launches per launchpad ID; use 'unknown' if missing."""
+    ctr: Counter = Counter()
+    for l in launches:
+        lp = l.get("launchpad") or "unknown"
+        if not lp:
+            lp = "unknown"
+        ctr[lp] += 1
+
+    for lp, cnt in sorted(ctr.items(), key=lambda kv: (-kv[1], kv[0])):
+        print(f"{lp} — {cnt}")
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="SpaceX Launches CLI")
+    p.add_argument("--action", required=True, choices=["report", "payloads", "launchpads"], help="Action to perform")
+    p.add_argument("--verbose", "-v", action="store_true", help="Increase logging verbosity")
+    p.add_argument("--refresh", action="store_true", help="Ignore cache and refetch from API")
+    p.add_argument("--cache", default=DEFAULT_CACHE, help="Path to cache file (default: launches.json)")
+    return p.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    setup_logging(bool(args.verbose))
+
+    raw = get_launches(cache=args.cache, refresh=bool(args.refresh))
+    launches_2022 = filter_year(raw, 2022)
+
+    action = args.action
+    if action == "report":
+        action_report(launches_2022)
+    elif action == "payloads":
+        action_payloads(launches_2022)
+    elif action == "launchpads":
+        action_launchpads(launches_2022)
+    else:
+        logging.error("Unknown action: %s", action)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

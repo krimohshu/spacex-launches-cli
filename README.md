@@ -1,100 +1,125 @@
 # SpaceX Launches CLI
 
-A command-line tool to fetch and analyze SpaceX launch data from the public SpaceX API.
+Simple Python CLI to fetch and summarize SpaceX launches.
 
-## Features
+This repository contains `spacex.py`, a small command-line tool that
+fetches SpaceX launch data from the public API, caches results locally,
+filters launches for the year 2022, and prints useful summaries.
 
-- 🚀 Fetch the latest SpaceX launch
-- 📅 View upcoming launches
-- 📊 Display launch statistics and success rates
-- 🔍 Browse all historical launches
-- 🎯 Limit results with custom filters
+Features
 
-## Installation
+- Fetches launches from https://api.spacexdata.com/v4/launches
+- Caches raw JSON to a file (default `launches.json`)
+- Filter launches to year 2022 (by `date_utc`)
+- Actions: `report`, `payloads`, `launchpads`
+- `--verbose` / `-v` for debug logging
+- `--refresh` to ignore cache and refetch
+- `--cache PATH` to change cache file path
 
-1. Clone or download this repository
-2. Install dependencies:
+Why this CLI is useful
+
+It provides quick one-line summaries useful for automation or manual
+inspection, and is resilient to transient network errors (15s timeout,
+retry-on-timeout). The raw JSON is cached so repeated runs avoid
+unnecessary network calls.
+
+Installation
+
+Requires Python 3.8+. Install the dependency:
+
 ```bash
-pip3 install -r requirements.txt
+python3 -m pip install -r requirements.txt
 ```
 
-3. Make the script executable (optional):
+Usage
+
+Run any of the three actions (report, payloads, launchpads). Examples:
+
+Fetch and show the 2022 report (will use cache if present):
+
 ```bash
-chmod +x spacex.py
+python3 spacex.py --action report
 ```
 
-## Usage
+Force a fresh fetch from the API and display payload average:
 
-### Show the latest launch
 ```bash
-python3 spacex.py --latest
-# or simply
-python3 spacex.py
+python3 spacex.py --action payloads --refresh
 ```
 
-### Show upcoming launches
+Use a local sample cache for offline testing:
+
 ```bash
-python3 spacex.py --upcoming
+python3 spacex.py --action launchpads --cache sample_launches_2022.json
 ```
 
-### Show all launches
+Verbose logging
+
+Turn on debug messages for more details (network attempts, cache reads):
+
 ```bash
-python3 spacex.py --all
+python3 spacex.py --action report -v
 ```
 
-### Show launch statistics
+Outputs
+
+- report: prints a single line with counts and success ratio.
+	Example: `Total: 62 | Successful: 43 | Failed: 0 | Unknown: 19 | Success ratio: 100%`
+- payloads: prints `Average payloads per launch:1.67` (two decimals)
+- launchpads: prints counts per launchpad id, sorted descending.
+
+Development & tests
+
+The repository includes `sample_launches_2022.json` which can be used to
+run deterministic offline checks. You can also add small unit tests
+against the pure functions (`filter_year`, `action_*` helpers).
+
+Contributing / pushing changes
+
+If you want to push changes to a remote repository, make sure your git
+remote is configured and you have push permissions. Example commands:
+
 ```bash
-python3 spacex.py --stats
+git add spacex.py README.md sample_launches_2022.json
+git commit -m "Add SpaceX CLI implementation, sample data and README"
+git push origin main
 ```
 
-### Limit number of results
+If `git push` fails due to authentication or missing remote, update the
+remote settings or push from your local machine where credentials are
+available.
+
+Requirements
+
+- Python 3.8+
+- requests (already listed in `requirements.txt`)
+
+Install
+
 ```bash
-python3 spacex.py --upcoming --number 5
-python3 spacex.py --all --number 10
+python3 -m pip install -r requirements.txt
 ```
 
-### Combine statistics with all launches
+Quick examples
+
+Use the included sample cache (offline test):
+
 ```bash
-python3 spacex.py --all --stats
+python3 spacex.py --action report --cache sample_launches_2022.json
+python3 spacex.py --action payloads --cache sample_launches_2022.json
+python3 spacex.py --action launchpads --cache sample_launches_2022.json
 ```
 
-## Command-Line Options
+Fetch live data from the SpaceX API (will save cache to `launches.json` unless `--cache` is provided):
 
-| Option | Short | Description |
-|--------|-------|-------------|
-| `--latest` | `-l` | Show the latest launch |
-| `--upcoming` | `-u` | Show upcoming launches |
-| `--all` | `-a` | Show all launches |
-| `--stats` | `-s` | Show launch statistics |
-| `--number N` | `-n N` | Limit results to N launches |
-| `--help` | `-h` | Show help message |
-
-## Examples
-
-Get the 3 most recent upcoming launches:
 ```bash
-python3 spacex.py -u -n 3
+python3 spacex.py --action report
+python3 spacex.py --action payloads -v
+python3 spacex.py --action launchpads --refresh --cache .cache/launches.json
 ```
 
-View overall launch statistics:
-```bash
-python3 spacex.py -s
-```
+Notes
 
-Get latest launch information:
-```bash
-python3 spacex.py -l
-```
-
-## Data Source
-
-This tool uses the [SpaceX API v4](https://github.com/r-spacex/SpaceX-API) - a public REST API for SpaceX launch, rocket, core, capsule, and landing pad data.
-
-## Requirements
-
-- Python 3.7+
-- requests library (see requirements.txt)
-
-## License
-
-MIT License - Feel free to use and modify as needed!
+- HTTP timeout is 15 seconds; the script will retry once on timeout.
+- On non-200 responses the program will print an error and exit with a non-zero code.
+- The script filters only launches whose `date_utc` falls in 2022; invalid or missing dates are skipped.
